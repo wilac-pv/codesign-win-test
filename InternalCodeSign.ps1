@@ -81,7 +81,8 @@ switch ($Action) {
     Export-PfxCertificate -Cert $root -FilePath (Join-Path $OutDir "rootCA.pfx") `
         -Password (ConvertTo-SecureString $PfxPassword -AsPlainText -Force) | Out-Null
     Export-PfxCertificate -Cert $leaf -FilePath (Join-Path $OutDir "codesign.pfx") `
-        -Password (ConvertTo-SecureString $PfxPassword -AsPlainText -Force) | Out-Null
+        -Password (ConvertTo-SecureString $PfxPassword -AsPlainText -Force) `
+        -ChainOption EndEntityCertOnly | Out-Null   # 只打包签发证书，不带根（否则 signtool 会因"匹配到两张证书"而报错）
     Write-Host "[OK] 已导出到 $OutDir : rootCA.cer / rootCA.pfx / codesign.cer / codesign.pfx"
 
     Write-Host @"
@@ -132,7 +133,9 @@ switch ($Action) {
     if (-not $File -or -not $Pfx) { throw "sign 需要 -File <exe> -Pfx <codesign.pfx> [-PfxPassword]" }
     if (-not (Test-Path $File))    { throw "文件不存在: $File" }
     $signtool = Find-SignTool
-    & $signtool sign /f $Pfx /p $PfxPassword /fd sha256 /td sha256 /tr $TimestampUrl $File
+    # 显式指定用 pfx 里的签发证书，避免 signtool 因"匹配到多张证书"失败
+    $leafCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Pfx, $PfxPassword)
+    & $signtool sign /f $Pfx /p $PfxPassword /sha1 $leafCert.Thumbprint /fd sha256 /td sha256 /tr $TimestampUrl $File
     if ($LASTEXITCODE -ne 0) { throw "signtool 失败 exit=$LASTEXITCODE" }
     Write-Host "[OK] 已签名（含 RFC3161 时间戳）: $File"
   }
