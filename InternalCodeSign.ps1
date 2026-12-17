@@ -22,6 +22,22 @@ Internal Windows Code Signing — 自建 CA 全套脚本（仅内网分发用，
   * 根证书 10 年（只装一次 GPO），签发证书 2 年（到期换新证书，根不动、不用重推）。
   * 必须带时间戳，否则证书过期后历史签名会失效。
   * 自签证书在"外网机器"上仍会显示未知发布者、不过 SmartScreen —— 纯内网场景不影响。
+
+实测记录（2026-12-17，Windows Server 2025 build 26100 / PowerShell 5.1 / GitHub Actions 托管 runner）：
+  init 产出：root  BasicConstraints CA=true,PathLen=1（10 年）；leaf EKU=Code Signing(1.3.6.1.5.5.7.3.3), KeyUsage=DigitalSignature（2 年）
+  未装根证书        -> Get-AuthenticodeSignature Status=UnknownError（链终止于不受信任的根）
+  certutil -addstore -f Root -> Status=Valid，Signer=CN=GWM Dev Team Code Signing（发布者名就是证书 CN）
+  signtool verify /pa /v -> exit 0，0 warning / 0 error，时间戳链到 DigiCert（到期 2037-11-04）
+  改 PE 头 1 字节   -> HashMismatch
+  certutil -delstore Root -> UnknownError（信任随根证书一起消失）
+  只放 TrustedPublisher 不放 Root -> 仍然 UnknownError（必须进 Root 存储）
+
+踩过的坑（改脚本前先看）：
+  1) 本文件必须以 UTF-8 BOM 保存：PowerShell 5.1 无 BOM 会按 ANSI 读中文，直接 ParserError "string is missing the terminator"。
+  2) codesign.pfx 用 -ChainOption EndEntityCertOnly 导出，且 sign 时带 /sha1：pfx 里若带根证书，signtool 报 "Multiple certificates were found"。
+  3) 别用 certutil -user 往 CurrentUser\Root 装根证书 —— 会弹交互式安全警告，无人值守脚本会卡死；批量统一用管理员 LocalMachine\Root。
+  4) 本脚本内不要写 exit：句柄/调用方脚本会被一起退出（check 分支已改为 return）。
+  5) LocalMachine\Root 装好后，Cert:\CurrentUser\Root 视图里也会列出同一张证书（合并视图，正常现象）。
 #>
 [CmdletBinding()]
 param(
