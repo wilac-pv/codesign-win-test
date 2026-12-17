@@ -126,7 +126,7 @@ switch ($Action) {
         $s = Get-AuthenticodeSignature -FilePath $File
         Write-Host "`n[$File] Status=$($s.Status)  发布者=$($s.SignerCertificate.Subject)  时间戳=$(if($s.TimeStamperCertificate){$s.TimeStamperCertificate.NotAfter}else{'无'})"
     }
-    exit 0
+    return          # 不要用 exit：在 CI/调用方脚本里 exit 会把整个会话退出
   }
 
   'sign' {
