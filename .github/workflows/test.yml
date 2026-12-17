@@ -63,7 +63,7 @@ jobs:
         shell: powershell
         run: |
           Copy-Item .\test.exe .\tampered.exe -Force
-          $b = [IO.File]::ReadAllBytes(".\tampered.exe"); $b[[int]($b.Length/2)] = $b[[int]($b.Length/2)] -bxor 0xFF
+          $b = [IO.File]::ReadAllBytes(".\tampered.exe"); $b[1024] = $b[1024] -bxor 0xFF
           [IO.File]::WriteAllBytes(".\tampered.exe", $b)
           $s = Get-AuthenticodeSignature .\tampered.exe
           Write-Host ("D1 tampered Status=" + $s.Status + " | Message=" + $s.StatusMessage)
