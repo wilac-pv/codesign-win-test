@@ -1,4 +1,4 @@
-<#
+﻿<#
 Internal Windows Code Signing — 自建 CA 全套脚本（仅内网分发用，零成本）
 适用：Windows 10/11 + PowerShell 5.1+（管理员运行）；signtool 需 Windows SDK。
 
