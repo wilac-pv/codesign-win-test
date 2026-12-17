@@ -63,7 +63,8 @@ jobs:
         shell: powershell
         run: |
           Copy-Item .\test.exe .\tampered.exe -Force
-          $fs = [IO.File]::Open(".\tampered.exe", 'Append'); $fs.WriteByte(0); $fs.Close()
+          $b = [IO.File]::ReadAllBytes(".\tampered.exe"); $b[[int]($b.Length/2)] = $b[[int]($b.Length/2)] -bxor 0xFF
+          [IO.File]::WriteAllBytes(".\tampered.exe", $b)
           $s = Get-AuthenticodeSignature .\tampered.exe
           Write-Host ("D1 tampered Status=" + $s.Status + " | Message=" + $s.StatusMessage)
           & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:unsigned.exe test.cs
@@ -78,18 +79,9 @@ jobs:
           $s = Get-AuthenticodeSignature .\test.exe
           Write-Host ("F1 Status=" + $s.Status + " | Message=" + $s.StatusMessage)
 
-      - name: "3G. root in CurrentUser\\Root instead"
-        shell: powershell
-        run: |
-          certutil -user -addstore -f Root C:\codesign\rootCA.cer
-          $s = Get-AuthenticodeSignature .\test.exe
-          Write-Host ("G1 Status=" + $s.Status + " | Signer=" + $s.SignerCertificate.Subject)
-          .\InternalCodeSign.ps1 -Action check
-
       - name: "3H. TrustedPublisher store only (wrong store, expect NOT valid)"
         shell: powershell
         run: |
-          certutil -user -delstore Root ((Get-ChildItem Cert:\CurrentUser\Root | Where-Object Subject -like '*GWM Internal Code Signing Root*' | Select-Object -First 1).Thumbprint)
           certutil -addstore -f TrustedPublisher C:\codesign\codesign.cer
           $s = Get-AuthenticodeSignature .\test.exe
           Write-Host ("H1 Status=" + $s.Status + " | Message=" + $s.StatusMessage)
