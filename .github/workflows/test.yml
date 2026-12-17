@@ -1,0 +1,83 @@
+name: internal-codesign-test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "0. compile unsigned test exe"
+        shell: powershell
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /out:test.exe test.cs
+          if ($LASTEXITCODE -ne 0) { throw "csc failed" }
+          Write-Host ("OS: " + (Get-CimInstance Win32_OperatingSystem).Caption + " build " + [Environment]::OSVersion.Version)
+          Get-Item test.exe | Select-Object Name, Length | Format-Table
+
+      - name: "1. init: create root CA + code signing cert"
+        shell: powershell
+        run: |
+          .\InternalCodeSign.ps1 -Action init -OutDir C:\codesign -PfxPassword 'Str0ng!Pass!2026'
+          Write-Host "`n== exported files"
+          Get-ChildItem C:\codesign | Select-Object Name, Length | Format-Table
+          Write-Host "== root cert extensions"
+          $r = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("C:\codesign\rootCA.cer")
+          Write-Host ("Root Subject=" + $r.Subject + " Thumbprint=" + $r.Thumbprint + " NotAfter=" + $r.NotAfter)
+          Write-Host ("BasicConstraints: CA=" + $r.Extensions | Out-String)
+          $l = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2("C:\codesign\codesign.cer")
+          Write-Host ("Leaf Subject=" + $l.Subject + " Thumbprint=" + $l.Thumbprint + " NotAfter=" + $l.NotAfter)
+          $l.Extensions | ForEach-Object { Write-Host ("  " + $_.Oid.FriendlyName + " = " + $_.Format($false)) }
+
+      - name: "2. sign test.exe (signtool + RFC3161 timestamp)"
+        shell: powershell
+        run: |
+          .\InternalCodeSign.ps1 -Action sign -File .\test.exe -Pfx C:\codesign\codesign.pfx -PfxPassword 'Str0ng!Pass!2026'
+
+      - name: "3. behavior matrix: without root -> install root -> tamper -> remove root"
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          function Show($label, $file) {
+            $s = Get-AuthenticodeSignature -FilePath $file
+            $signer = if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '<none>' }
+            $ts     = if ($s.TimeStamperCertificate) { $s.TimeStamperCertificate.NotAfter.ToString('yyyy-MM-dd') } else { '<none>' }
+            Write-Host ("{0,-46} Status={1,-16} Signer={2} TimestampUntil={3}" -f $label, $s.Status, $signer, $ts)
+            if ($s.StatusMessage) { Write-Host ("{0,-46}   message: {1}" -f '', $s.StatusMessage) }
+          }
+
+          Write-Host "=== A) fresh machine, root NOT installed ==="
+          Show "A1 signed exe, root not installed" .\test.exe
+          .\InternalCodeSign.ps1 -Action check
+
+          Write-Host "`n=== B) install root into LocalMachine\Root (equivalent of GPO push) ==="
+          certutil -addstore -f Root C:\codesign\rootCA.cer
+          Show "B1 signed exe, root installed" .\test.exe
+          .\InternalCodeSign.ps1 -Action check
+
+          Write-Host "`n=== C) signtool verify /pa /v ==="
+          $st = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe | Where-Object FullName -match '\\x64\\' | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          & $st verify /pa /v .\test.exe
+          Write-Host "signtool exit=$LASTEXITCODE"
+
+          Write-Host "`n=== D) tamper after signing (append 1 byte) ==="
+          Copy-Item .\test.exe .\tampered.exe -Force
+          $fs = [IO.File]::Open(".\tampered.exe", 'Append'); $fs.WriteByte(0); $fs.Close()
+          Show "D1 tampered file" .\tampered.exe
+
+          Write-Host "`n=== E) unsigned exe ==="
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /out:unsigned.exe test.cs
+          Show "E1 unsigned" .\unsigned.exe
+
+          Write-Host "`n=== F) remove root -> trust gone ==="
+          $thumb = (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -like '*GWM Internal Code Signing Root*' | Select-Object -First 1).Thumbprint
+          certutil -delstore Root $thumb
+          Show "F1 signed exe, root removed" .\test.exe
+
+          Write-Host "`n=== G) CurrentUser\Root also counts? install there instead ==="
+          Import-Certificate -FilePath C:\codesign\rootCA.cer -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+          Show "G1 signed exe, root in CurrentUser\Root" .\test.exe
+        continue-on-error: true
